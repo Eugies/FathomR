@@ -354,15 +354,20 @@ get_detections <- function(
 
   show_progress <- function(percent, eta) {
     filled <- floor(percent / 100 * bar_width)
+
     bar <- paste0(
       strrep("#", filled),
       strrep("-", bar_width - filled)
     )
 
-    cat(sprintf(
-      "\r[%s] %5.1f%% | ETA: %s",
-      bar, percent, eta
-    ))
+    cat(
+      "\r\033[K",
+      sprintf(
+        "[%s] %5.1f%% | ETA: %s",
+        bar, percent, eta
+      ),
+      sep = ""
+    )
 
     flush.console()
   }
