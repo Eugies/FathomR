@@ -269,26 +269,164 @@ get_detections <- function(
     )
   }
 
+
   # ------------------------------------------------------------
-  # 6. Check export status
+  # 6. Monitor export progress
   # ------------------------------------------------------------
 
-  if (!isTRUE(export$complete)) {
-    stop(
-      "The Fathom export has not completed yet. ",
-      "Export ID: ", export$id,
-      ". Completion: ",
-      ifelse(
-        is.null(export$percentComplete),
-        "unknown",
-        paste0(export$percentComplete, "%")
-      ),
-      ". No download was attempted. Please retry the export."
-    )
+  if (is.null(export$id) || !nzchar(export$id)) {
+    stop("Fathom did not return a valid export ID.")
   }
 
+  if (isTRUE(export$error)) {
+    stop("Fathom export error: ", export$errorMsg)
+  }
+
+  # Function to check export status
+
+  check_export_status <- function(job_id) {
+
+    status_query <- '
+      query getJob($jobId: ID!) {
+        downloadJob(jobId: $jobId) {
+          id
+          percentComplete
+          complete
+          error
+          errorMsg
+          apiPath
+        }
+      }
+    '
+
+    response <- httr::POST(
+      url = "https://graph.fathomcentral.com/graphql",
+      httr::add_headers(
+        "Content-Type" = "application/json",
+        "Authorization" = paste("Bearer", token),
+        "workspace-id" = as.character(ws_id)
+      ),
+      body = list(
+        query = status_query,
+        variables = list(jobId = as.character(job_id))
+      ),
+      encode = "json"
+    )
+
+    httr::stop_for_status(response)
+
+    content <- jsonlite::fromJSON(
+      httr::content(response, as = "text", encoding = "UTF-8"),
+      simplifyVector = FALSE
+    )
+
+    if (!is.null(content$errors)) {
+      stop(
+        "Fathom GraphQL error: ",
+        content$errors[[1]]$message
+      )
+    }
+
+    content$data$downloadJob
+  }
+
+
+  # Track export progress and ETA
+  bar_width <- 30
+  first_progress_time <- NULL
+  first_progress_percent <- NULL
+
+  format_eta <- function(seconds) {
+    if (!is.finite(seconds) || seconds < 0) {
+      return("calculating...")
+    }
+
+    seconds <- ceiling(seconds)
+
+    if (seconds >= 3600) {
+      sprintf("%dh %02dm", seconds %/% 3600,
+              (seconds %% 3600) %/% 60)
+    } else {
+      sprintf("%dm %02ds", seconds %/% 60,
+              seconds %% 60)
+    }
+  }
+
+  show_progress <- function(percent, eta) {
+    filled <- floor(percent / 100 * bar_width)
+    bar <- paste0(
+      strrep("#", filled),
+      strrep("-", bar_width - filled)
+    )
+
+    cat(sprintf(
+      "\r[%s] %5.1f%% | ETA: %s",
+      bar, percent, eta
+    ))
+
+    flush.console()
+  }
+
+  progress <- as.numeric(export$percentComplete)
+  if (!is.finite(progress)) progress <- 0
+  progress <- max(0, min(100, progress))
+
+  show_progress(progress, "calculating...")
+
+  while (!isTRUE(export$complete)) {
+
+    Sys.sleep(2)
+
+    export <- check_export_status(export$id)
+
+    if (isTRUE(export$error)) {
+      cat("\n")
+      stop(export$errorMsg)
+    }
+
+    progress <- as.numeric(export$percentComplete)
+
+    if (!is.finite(progress)) progress <- 0
+    progress <- max(0, min(100, progress))
+
+    if (progress > 0 && is.null(first_progress_time)) {
+      first_progress_time <- Sys.time()
+      first_progress_percent <- progress
+    }
+
+    if (progress >= 100) {
+      eta <- "0s"
+
+    } else if (
+      !is.null(first_progress_time) &&
+      progress > first_progress_percent
+    ) {
+      elapsed <- as.numeric(difftime(
+        Sys.time(), first_progress_time, units = "secs"
+      ))
+
+      progress_made <- progress - first_progress_percent
+
+      remaining <- elapsed * (100 - progress) / progress_made
+
+      eta <- format_eta(remaining)
+
+    } else {
+      eta <- "calculating..."
+    }
+
+    show_progress(progress, eta)
+  }
+
+  cat("\nExport complete. Downloading CSV...\n")
+
+
+  message("\nExport complete. Downloading CSV...")
+
   if (is.null(export$apiPath) || !nzchar(export$apiPath)) {
-    stop("Fathom completed the export but did not return a download path.")
+    stop(
+      "Fathom completed the export but did not return a download path."
+    )
   }
 
   # ------------------------------------------------------------
